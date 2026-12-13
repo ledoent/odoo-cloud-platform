@@ -189,10 +189,9 @@ class TestRedisSessionStore(BaseCase):
 class TestSessionStoreMethods(BaseCase):
     """The redis store implements every method of Odoo's session store."""
 
-    # the methods of odoo.http.session.SessionStore that touch no file, and
-    # rotate(), which only calls get(), save() and delete()
+    # the methods of odoo.http.session.SessionStore that touch no file
     INHERITED = frozenset(
-        {"generate_key", "get_session_path", "is_valid_session_id", "new", "rotate"}
+        {"generate_key", "get_session_path", "is_valid_session_id", "new"}
     )
 
     def test_every_session_store_method_is_implemented(self):
@@ -208,11 +207,14 @@ class TestSessionStoreMethods(BaseCase):
             for name, member in vars(SessionStore).items()
             if callable(member) and not name.startswith("_")
         }
-        inherited = methods - set(vars(RedisSessionStore)) - self.INHERITED
+        implemented = set(vars(RedisSessionStore))
+        inherited = methods - implemented - self.INHERITED
         self.assertFalse(
             inherited,
             f"RedisSessionStore inherits the filesystem {sorted(inherited)}",
         )
+        # keep the allowed list true, so that it cannot hide one
+        self.assertLessEqual(self.INHERITED, methods - implemented)
 
 
 class TestSessionRotation(BaseCommon):
