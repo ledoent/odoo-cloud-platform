@@ -30,9 +30,7 @@ class IrHttp(models.AbstractModel):
     @classmethod
     def _monitoring_blacklist(cls, request):
         path_info = request.httprequest.environ.get("PATH_INFO")
-        if path_info.startswith("/longpolling/"):
-            return True
-        return False
+        return path_info.startswith("/longpolling/")
 
     @classmethod
     def _monitoring_filter(cls, _):
