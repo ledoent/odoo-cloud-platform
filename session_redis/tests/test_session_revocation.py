@@ -154,12 +154,33 @@ class RevocationCases:
         self.assertEqual(self.store.get(current.sid).uid, 42)
 
     def test_refresh_reads_authenticated_sessions_from_redis(self):
+        # the store has no session file to compare with the given session
         stale = self.store.get(self.session.sid)
+        self.session["context"] = {"lang": "fr_FR"}
+        self.store.save(self.session)
         with patch.object(self.store, "get", wraps=self.store.get) as get:
             refreshed = self.store.refresh([stale, stale])
         self.assertEqual(list(refreshed), [stale.sid])
         self.assertEqual(refreshed[stale.sid].uid, 42)
+        self.assertEqual(refreshed[stale.sid]["context"], {"lang": "fr_FR"})
+        self.assertFalse(refreshed[stale.sid].is_new)
         self.assertEqual(get.call_count, 1)
+
+    def test_refresh_leaves_out_sessions_that_are_gone(self):
+        never_saved = self.store.new()
+        expired = self.store.new()
+        expired.update(uid=43, deletion_time=time.time() - 1)
+        self.store.save(expired)
+        orphan = self.store.new()
+        orphan.update(
+            uid=44, next_sid=self.store.generate_key(), deletion_time=time.time() + 60
+        )
+        self.store.save(orphan)
+        invalid = self.store.session_cls({"uid": 45}, "not a sid", new=False)
+        refreshed = self.store.refresh(
+            [never_saved, expired, orphan, invalid, self.session]
+        )
+        self.assertEqual(list(refreshed), [self.session.sid])
 
     def test_refresh_drops_logged_out_and_revoked_sessions(self):
         other = self.store.new()
