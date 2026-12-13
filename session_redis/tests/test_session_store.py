@@ -5,7 +5,7 @@ import time
 from datetime import timedelta
 
 from odoo import fields
-from odoo.http.session import STORED_SESSION_BYTES
+from odoo.http.session import STORED_SESSION_BYTES, SessionStore
 from odoo.tests import BaseCase
 
 from odoo.addons.base.models import res_device
@@ -228,6 +228,35 @@ class TestRedisSessionStore(BaseCase):
         invalid = self.store.session_cls({}, "not a sid", new=False)
         refreshed = self.store.refresh([never_saved, expired, orphan, invalid, valid])
         self.assertEqual(list(refreshed), [valid.sid])
+
+
+class TestSessionStoreMethods(BaseCase):
+    """The redis store implements every method of Odoo's session store."""
+
+    # the methods of odoo.http.session.SessionStore that touch no file, and
+    # rotate(), which only calls get(), save() and delete()
+    INHERITED = frozenset(
+        {"generate_key", "get_session_path", "is_valid_session_id", "new", "rotate"}
+    )
+
+    def test_every_session_store_method_is_implemented(self):
+        """A method Odoo adds to its session store needs a redis version.
+
+        The store inherits the filesystem one otherwise, which finds no file
+        and treats every session as gone, without any error: when odoo/odoo
+        009ddbb3 added SessionStore.refresh, bus closed every websocket of
+        logged-in users.
+        """
+        methods = {
+            name
+            for name, member in vars(SessionStore).items()
+            if callable(member) and not name.startswith("_")
+        }
+        inherited = methods - set(vars(RedisSessionStore)) - self.INHERITED
+        self.assertFalse(
+            inherited,
+            f"RedisSessionStore inherits the filesystem {sorted(inherited)}",
+        )
 
 
 class TestSessionRotation(BaseCommon):
