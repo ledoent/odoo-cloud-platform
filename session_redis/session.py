@@ -234,13 +234,9 @@ class RedisSessionStore(SessionStore):
             return self.new()
 
         key = self.build_key(sid)
-        if self._is_revoked(sid):
-            _logger.debug(
-                f"session with revoked key '{key}' has been asked, returning a new one"
-            )
-            return self.new()
-        saved = self.redis.get(key)
-        if saved == _REVOKED:
+        revoked = self._is_revoked(sid)
+        saved = None if revoked else self.redis.get(key)
+        if revoked or saved == _REVOKED:
             _logger.debug(
                 f"session with revoked key '{key}' has been asked, returning a new one"
             )
