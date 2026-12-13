@@ -11,7 +11,7 @@ from odoo.addons.base.models import res_device
 from odoo.addons.base.tests.common import BaseCommon
 from odoo.addons.session_redis.session import RedisSessionStore
 
-from .common import FakeRedis
+from .common import FakeRedis, live_keys
 
 # res.device.log identifier of a session that never was in redis, e.g. kept by
 # odoo.http.FilesystemSessionStore before switching to this store
@@ -56,8 +56,8 @@ class TestRedisSessionStore(BaseCase):
 
         Scenario:
             1. Save a session in the store.
-            2. Rotate another session softly, and delete the session it was
-               rotated from, so only the new one remains.
+            2. Rotate another session softly, and let the session it was
+               rotated from expire, so only the new one remains.
             3. Ask which of these devices have lost their session: the two
                above, one whose session never existed, and one of a session
                that was never stored in redis.
@@ -68,7 +68,8 @@ class TestRedisSessionStore(BaseCase):
         alive = self._saved_session()
         rotated = self._saved_session()
         self._saved_successor(rotated)
-        self.store.delete(rotated)
+        # deleting it would revoke its successor too
+        self.redis.delete(self.store.build_key(rotated.sid))
         gone = self.store.generate_key()
         missing = self.store.get_missing_session_identifiers(
             [
@@ -105,7 +106,7 @@ class TestRedisSessionStore(BaseCase):
         self.store.delete_from_identifiers([device_identifier(victim)])
 
         self.assertEqual(
-            set(self.redis.data),
+            live_keys(self.redis),
             {
                 self.store.build_key(bystander.sid),
                 other_store.build_key(victim.sid),
@@ -156,7 +157,7 @@ class TestRedisSessionStore(BaseCase):
         self.assertEqual(self.redis.scans, 1)
         self.store.delete_from_identifiers(identifiers[:20])
         self.assertEqual(self.redis.scans, 2)
-        self.assertFalse(self.redis.data)
+        self.assertFalse(live_keys(self.redis))
         self.store.delete_from_identifiers(["*", FILESYSTEM_IDENTIFIER[:-1]])
         self.assertEqual(self.redis.scans, 2)
 
@@ -169,7 +170,8 @@ class TestRedisSessionStore(BaseCase):
                a prefix of the other ones, check and revoke that device.
         Expected:
             - The store without prefix reports the device as missing.
-            - The session of the store with a prefix is kept.
+            - The session of the store with a prefix is kept, and can still
+              be loaded.
         """
         session = self._saved_session()
         unprefixed_store = RedisSessionStore(redis=self.redis)
@@ -180,7 +182,8 @@ class TestRedisSessionStore(BaseCase):
             {device_identifier(session)},
         )
         unprefixed_store.delete_from_identifiers([device_identifier(session)])
-        self.assertEqual(set(self.redis.data), {self.store.build_key(session.sid)})
+        self.assertEqual(live_keys(self.redis), {self.store.build_key(session.sid)})
+        self.assertEqual(self.store.get(session.sid).uid, SESSION_UID)
 
 
 class TestSessionRotation(BaseCommon):
@@ -214,7 +217,7 @@ class TestSessionRotation(BaseCommon):
         self.store.rotate(session, self.env)
         self.assertFalse(session.should_rotate)
         self.assertNotEqual(session.sid, old_sid)
-        self.assertNotIn(self.store.build_key(old_sid), self.redis.data)
+        self.assertNotIn(self.store.build_key(old_sid), live_keys(self.redis))
         self.assertIn(self.store.build_key(session.sid), self.redis.data)
 
     def test_soft_rotation_keeps_the_device(self):
@@ -329,5 +332,5 @@ class TestDeviceRevocation(BaseCommon):
             [("session_identifier", "=", device_identifier(victim))]
         )
         session._revoke()
-        self.assertEqual(set(self.redis.data), {self.store.build_key(bystander.sid)})
+        self.assertEqual(live_keys(self.redis), {self.store.build_key(bystander.sid)})
         self.assertEqual(logs.mapped("revoked"), [True, False])
