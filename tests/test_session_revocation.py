@@ -1,6 +1,7 @@
 """Run against a disposable Redis with REDIS_TEST_HOST set; no database needed."""
 
 import os
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -123,3 +124,47 @@ class SessionRevocation(unittest.TestCase):
                     future.result()
             self.assertIsNone(self.store.get(current.sid).uid)
             self.assertIsNone(self.store.get(stale.sid).uid)
+
+    def test_refresh_reads_authenticated_sessions_from_redis(self):
+        stale = self.store.get(self.session.sid)
+        with patch.object(self.store, "get", wraps=self.store.get) as get:
+            refreshed = self.store.refresh([stale, stale])
+        self.assertEqual(list(refreshed), [stale.sid])
+        self.assertEqual(refreshed[stale.sid].uid, 42)
+        self.assertEqual(get.call_count, 1)
+
+    def test_refresh_drops_ended_sessions_and_keeps_the_others(self):
+        revoked, evicted, live = (self.store.new() for _ in range(3))
+        for uid, session in enumerate((revoked, evicted, live), start=43):
+            session.update(uid=uid)
+            self.store.save(session)
+        batch = [self.store.get(s.sid) for s in (self.session, revoked, evicted, live)]
+        self.store.delete(self.session)
+        self.store.delete_from_identifiers([revoked.sid[:42]])
+        self.redis.delete(self.store.build_key(evicted.sid))  # its Redis TTL ran out
+        self.assertEqual(list(self.store.refresh(batch)), [live.sid])
+
+    def test_refresh_reads_each_sid_of_a_rotation_cycle_once(self):
+        other = self.store.new()
+        other.update(uid=42, next_sid=self.session.sid)
+        self.store.save(other)
+        self.session["next_sid"] = other.sid
+        self.store.save(self.session)
+        loaded = [self.store.get(s.sid) for s in (self.session, other)]
+        # A third read raises StopIteration instead of looping forever.
+        with patch.object(self.store, "get", side_effect=loaded) as get:
+            self.store.refresh([self.session])
+        self.assertEqual(get.call_count, 2)
+
+    def test_refresh_follows_rotation_and_rejects_expired_sessions(self):
+        old_sid = self.session.sid
+        stale = self.store.get(old_sid)
+        with patch("odoo.http.session.update_session_token"):
+            self.store.rotate(self.session, object(), soft=True)
+        refreshed = self.store.refresh([stale])
+        self.assertEqual(refreshed[old_sid].sid, self.session.sid)
+        self.assertEqual(refreshed[old_sid].uid, 42)
+        expired = self.store.get(self.session.sid)
+        expired["deletion_time"] = time.time() - 1
+        self.store.save(expired)
+        self.assertEqual(self.store.refresh([expired]), {})

@@ -4,6 +4,7 @@
 import builtins
 import json
 import logging
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -235,6 +236,37 @@ class RedisSessionStore(SessionStore):
         # as part of the session rotation (see odoo.http.session.check).
         """
         return
+
+    def refresh(self, sessions):
+        """Return the current version of each session, keyed by the given sid.
+
+        Odoo's store decides whether to reload a session by opening its file
+        (``odoo.http.session.SessionStore.refresh``). A Redis session has no
+        file, so the inherited method drops every authenticated session and
+        bus's ``check_sessions`` closes each websocket with SESSION_EXPIRED.
+        Odoo moved this logic into the store so that other backends can
+        provide their own; read each distinct session from Redis instead, so
+        logout, revocation and rotation are observed on the next check.
+        """
+        now = time.time()
+        refreshed_by_sid = {}
+        seen = set()
+        for session in sessions:
+            sid = session.sid
+            if sid in seen:
+                continue
+            seen.add(sid)
+            current = self.get(sid)
+            followed = {sid}
+            while (next_sid := current.get("next_sid")) and next_sid not in followed:
+                followed.add(next_sid)
+                current = self.get(next_sid)
+            if current.is_new:
+                continue
+            self.delete_old_sessions(current)
+            if current.get("deletion_time", float("inf")) > now:
+                refreshed_by_sid[sid] = current
+        return refreshed_by_sid
 
     def get_missing_session_identifiers(
         self, identifiers: builtins.list[PartialSid]
