@@ -122,6 +122,17 @@ class RevocationCases:
         successor = self.redis.get(self.store.build_key(self.session.sid))
         self.assertNotIn(b"fictional-test", successor)
 
+    def test_logout_follows_only_successors_of_the_same_family(self):
+        other = self.store.new()
+        other.update(uid=43)
+        self.store.save(other)
+        key = self.store.build_key(self.session.sid)
+        for value in (b"[]", b'{"next_sid": 1}', f'{{"next_sid": "{other.sid}"}}'):
+            self.redis.set(key, value)
+            self.store.delete(self.session)
+            self.assertIsNone(self.store.get(self.session.sid).uid)
+        self.assertEqual(self.store.get(other.sid).uid, 43)
+
     def test_late_soft_rotation_cannot_authenticate_after_logout(self):
         stale = self.store.get(self.session.sid)
         self.store.delete(self.session)

@@ -178,6 +178,7 @@ class RedisSessionStore(SessionStore):
         and its successors are overwritten at once; older soft rotations hold
         no more than SESSION_DELETION_TIMER seconds and expire by themselves.
         """
+        identifier = session.sid[:STORED_SESSION_BYTES]
         key = self.build_key(session.sid)
         _logger.debug(f"deleting session with key {key}")
         keys = [key]
@@ -186,14 +187,21 @@ class RedisSessionStore(SessionStore):
         while saved and saved != _REVOKED:
             try:
                 next_sid = json.loads(saved).get("next_sid")
-            except ValueError:
+            except (AttributeError, ValueError):
+                # not a session this store saved: there is nothing to follow,
+                # and the logout must not fail
                 break
-            if not next_sid or next_sid in seen:
+            # a soft rotation keeps the identifier of the session it replaces
+            if (
+                not isinstance(next_sid, str)
+                or next_sid[:STORED_SESSION_BYTES] != identifier
+                or next_sid in seen
+            ):
                 break
             seen.add(next_sid)
             keys.append(self.build_key(next_sid))
             saved = self.redis.get(keys[-1])
-        self._revoke({session.sid[:STORED_SESSION_BYTES]}, keys)
+        self._revoke({identifier}, keys)
 
     def _revoke(self, identifiers, keys):
         """Refuse these session families, and overwrite these session keys."""
