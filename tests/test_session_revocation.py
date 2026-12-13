@@ -147,7 +147,6 @@ class SessionRevocation(unittest.TestCase):
         stale = self.store.get(old_sid)
         with patch("odoo.http.session.update_session_token"):
             self.store.rotate(self.session, object(), soft=True)
-        self.store.save(self.session)  # the request saves the successor on its way out
         refreshed = self.store.refresh([stale])
         self.assertEqual(refreshed[old_sid].sid, self.session.sid)
         self.assertEqual(refreshed[old_sid].uid, 42)
