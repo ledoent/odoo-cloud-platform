@@ -2,6 +2,7 @@
 # License AGPL-3.0 or later (http://www.gnu.org/licenses/agpl.html)
 
 import os
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -127,6 +128,36 @@ class RevocationCases:
         self._rotate_softly(stale)
         self.assertIsNone(stale.uid)
         self.assertIsNone(self.store.get(stale.sid).uid)
+
+    def test_refresh_reads_authenticated_sessions_from_redis(self):
+        stale = self.store.get(self.session.sid)
+        with patch.object(self.store, "get", wraps=self.store.get) as get:
+            refreshed = self.store.refresh([stale, stale])
+        self.assertEqual(list(refreshed), [stale.sid])
+        self.assertEqual(refreshed[stale.sid].uid, 42)
+        self.assertEqual(get.call_count, 1)
+
+    def test_refresh_drops_logged_out_and_revoked_sessions(self):
+        other = self.store.new()
+        other.update(uid=43)
+        self.store.save(other)
+        stale, other_stale = (self.store.get(s.sid) for s in (self.session, other))
+        self.store.delete(self.session)
+        self.store.delete_from_identifiers([other.sid[:STORED_SESSION_BYTES]])
+        self.assertEqual(self.store.refresh([stale, other_stale]), {})
+
+    def test_refresh_follows_rotation_and_rejects_expired_sessions(self):
+        old_sid = self.session.sid
+        stale = self.store.get(old_sid)
+        self._rotate_softly(self.session)
+        self.store.save(self.session)  # the request saves the successor on its way out
+        refreshed = self.store.refresh([stale])
+        self.assertEqual(refreshed[old_sid].sid, self.session.sid)
+        self.assertEqual(refreshed[old_sid].uid, 42)
+        expired = self.store.get(self.session.sid)
+        expired["deletion_time"] = time.time() - 1
+        self.store.save(expired)
+        self.assertEqual(self.store.refresh([expired]), {})
 
 
 class TestSessionRevocation(RevocationCases, BaseCase):

@@ -1,6 +1,7 @@
 # Copyright 2026 Camptocamp SA
 # License AGPL-3.0 or later (http://www.gnu.org/licenses/agpl.html)
 
+import time
 from datetime import timedelta
 
 from odoo import fields
@@ -184,6 +185,49 @@ class TestRedisSessionStore(BaseCase):
         unprefixed_store.delete_from_identifiers([device_identifier(session)])
         self.assertEqual(live_keys(self.redis), {self.store.build_key(session.sid)})
         self.assertEqual(self.store.get(session.sid).uid, SESSION_UID)
+
+    def test_refresh_reads_the_sessions_from_redis(self):
+        """The bus gets the stored version of the sessions it checks.
+
+        Scenario:
+            1. Save a session, keep a copy, and change the stored one.
+            2. Refresh the copy, twice in the same call.
+        Expected:
+            - The stored version is returned, once, under the given sid,
+              although the store has no session file to look at.
+        """
+        session = self._saved_session()
+        copy = self.store.get(session.sid)
+        session["context"] = {"lang": "fr_FR"}
+        self.store.save(session)
+        refreshed = self.store.refresh([copy, copy])
+        self.assertEqual(list(refreshed), [session.sid])
+        self.assertEqual(refreshed[session.sid]["context"], {"lang": "fr_FR"})
+        self.assertFalse(refreshed[session.sid].is_new)
+
+    def test_refresh_leaves_out_invalid_sessions(self):
+        """Sessions that are gone or expired are left out.
+
+        Scenario:
+            1. Make a session that was never saved, one past its
+               deletion_time, one rotated to a successor that is gone, and
+               one with an invalid sid.
+            2. Refresh them all, with a valid one.
+        Expected:
+            - Only the valid session is returned.
+        """
+        valid = self._saved_session()
+        never_saved = self.store.new()
+        expired = self._saved_session()
+        expired["deletion_time"] = time.time() - 1
+        self.store.save(expired)
+        orphan = self._saved_session()
+        orphan["next_sid"] = self.store.generate_key()
+        orphan["deletion_time"] = time.time() + 120
+        self.store.save(orphan)
+        invalid = self.store.session_cls({}, "not a sid", new=False)
+        refreshed = self.store.refresh([never_saved, expired, orphan, invalid, valid])
+        self.assertEqual(list(refreshed), [valid.sid])
 
 
 class TestSessionRotation(BaseCommon):
