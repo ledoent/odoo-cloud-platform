@@ -297,6 +297,11 @@ class RedisSessionStore(SessionStore):
         # While this method is not part of the generic SessionStore API, it is
         # defined on the file session store, and is used by the Session itself
         # as part of the session rotation (see odoo.http.session.check).
+
+        # It must stay a no-op. The file store deletes every session of the
+        # family with delete_from_identifiers and saves the current one again;
+        # here delete_from_identifiers revokes the family, the current session
+        # included, and a revoked session is never saved again.
         """
         return
 

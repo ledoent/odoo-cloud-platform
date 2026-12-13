@@ -9,7 +9,7 @@ from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
-from odoo.http.session import STORED_SESSION_BYTES
+from odoo.http.session import SESSION_DELETION_TIMER, STORED_SESSION_BYTES
 from odoo.tests import BaseCase
 
 from odoo.addons.session_redis.session import RedisSessionStore
@@ -139,6 +139,19 @@ class RevocationCases:
         self._rotate_softly(stale)
         self.assertIsNone(stale.uid)
         self.assertIsNone(self.store.get(stale.sid).uid)
+
+    def test_old_session_cleanup_keeps_the_current_session(self):
+        # The file store's version deletes the whole family and saves the
+        # current session again: here the family would stay revoked, and the
+        # user logged out at the first bus check after a soft rotation.
+        self._rotate_softly(self.session)
+        self.session["create_time"] = time.time() - SESSION_DELETION_TIMER - 1
+        self.store.save(self.session)
+        current = self.store.get(self.session.sid)
+        self.assertIn("gc_previous_sessions", current)
+        self.store.delete_old_sessions(current)
+        self.assertEqual(list(self.store.refresh([current])), [current.sid])
+        self.assertEqual(self.store.get(current.sid).uid, 42)
 
     def test_refresh_reads_authenticated_sessions_from_redis(self):
         stale = self.store.get(self.session.sid)
